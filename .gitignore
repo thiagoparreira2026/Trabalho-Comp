@@ -1,0 +1,18 @@
+# Ambiente virtual
+.venv/
+
+# Cache do Python
+__pycache__/
+*.pyc
+
+# Segredos e chaves
+.env
+kaggle.json
+.streamlit/secrets.toml
+
+# Dados brutos (cada um baixa o seu do Kaggle)
+data/raw/
+
+# Arquivos do sistema e do editor
+.DS_Store
+.ipynb_checkpoints/
