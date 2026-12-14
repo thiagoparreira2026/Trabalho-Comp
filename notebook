@@ -451,3 +451,13 @@ prob = tabela_probabilidades(200)
 # jogos.to_csv("jogos.csv", index=False)
 # files.download("modelo.joblib")
 # files.download("jogos.csv")
+
+
+import joblib, sklearn
+print(sklearn.__version__)          # anote esse número
+joblib.dump(modelo_final, "modelo.joblib")
+jogos.to_csv("jogos.csv", index=False)
+
+from google.colab import files
+files.download("modelo.joblib")
+files.download("jogos.csv")
