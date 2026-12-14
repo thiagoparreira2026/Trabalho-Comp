@@ -1,4 +1,5 @@
 import base64
+import __main__
 from html import escape
 from pathlib import Path
 
@@ -10,7 +11,13 @@ import streamlit as st
 from matplotlib.lines import Line2D
 from matplotlib.legend_handler import HandlerTuple
 
-from campeonato import Campeonato, criar_estado_inicial, criar_pool_gols
+from campeonato import (
+    Campeonato,
+    ModeloEnsemble,
+    criar_estado_inicial,
+    derivar_diferencas,
+    simular_varios,
+)
 
 TIMES_20 = [
     "Athletico-PR", "Atletico-GO", "Atletico-MG", "Bahia", "Botafogo-RJ",
@@ -19,19 +26,20 @@ TIMES_20 = [
     "Santos", "Sao Paulo", "Vasco", "Cruzeiro", "Coritiba",
 ]
 
-COLUNAS = ['taxa_casa_hist', 'taxa_fora_hist', 'pts_5_mandante',
-           'pts_5_visitante', 'derrotas_seq_mandante', 'derrotas_seq_visitante']
-
+ZONAS = [
+    (1, 4, "#2e9e5b", "Libertadores"),
+    (5, 6, "#8fd19e", "Pré-Liberta"),
+    (7, 12, "#4a90d9", "Sul-Americana"),
+    (17, 20, "#d64545", "Rebaixamento"),
+]
 
 
 def nome_resultado(codigo, mandante, visitante):
-    # 0 = mandante vence, 1 = empate, 2 = visitante vence
     return [f"{mandante} vence", "Empate", f"{visitante} vence"][codigo]
 
 
 PASTA = Path(__file__).parent
 
-# estilo de cada time no grafico: (cor, cor do contorno ou None, tipo de linha, marcador)
 ESTILOS = {
     "Flamengo": ("#e53935", "#111111", "-", "o"),
     "Internacional": ("#ad1457", None, "-", "s"),
@@ -46,7 +54,7 @@ ESTILOS = {
     "Coritiba": ("#ffffff", "#2e7d32", "-", "8"),
     "Cruzeiro": ("#1e40af", None, "-", "o"),
     "Bahia": ("#29b6f6", None, "-", "s"),
-    "Gremio": ("#00838f", None, "--", "^"),
+    "Gremio": ("#00838f", "--", "^") if False else ("#00838f", None, "--", "^"),
     "Fortaleza": ("#5e35b1", None, "-", "v"),
     "Corinthians": ("#6d4c41", None, "-", "D"),
     "Santos": ("#ffffff", "#212121", "-", "P"),
@@ -86,21 +94,36 @@ ESTILO = """
 /* tabelas brancas, no estilo dos sites de futebol */
 .tabela {background: #ffffff; border-radius: 14px; padding: 10px 14px 14px 14px;
     overflow-x: auto; margin: 6px 0 16px 0;}
-.tabela table {width: 100%; border-collapse: separate; border-spacing: 0 5px; font-size: 0.92rem;}
-.tabela th {color: #2b2b55 !important; font-weight: 500; font-size: 0.78rem; text-align: center;
+.tabela table {width: 100%; border-collapse: separate; border-spacing: 0 5px; font-size: 0.90rem;}
+.tabela th {color: #2b2b55 !important; font-weight: 600; font-size: 0.78rem; text-align: center;
     padding: 6px 8px; white-space: nowrap; border: none !important; background: transparent !important;}
-.tabela td {color: #3c3c5c !important; text-align: center; padding: 10px 8px; white-space: nowrap;
+.tabela td {color: #3c3c5c !important; text-align: center; padding: 9px 8px; white-space: nowrap;
     border: none !important; background: #ffffff;}
 .tabela tbody tr:nth-child(odd) td {background: #f6f6f8 !important;}
 .tabela td:first-child {border-radius: 10px 0 0 10px;}
 .tabela td:last-child {border-radius: 0 10px 10px 0;}
-.tabela td.nome {text-align: left; color: #1b1b6b !important; font-weight: 500;}
+.tabela td.nome {text-align: left; color: #1b1b6b !important; font-weight: 600;}
 .tabela td.pts {font-weight: 700; color: #16165a !important;}
 .tabela td.up {color: #12a150 !important; font-weight: 600;}
 .tabela td.down {color: #d62839 !important; font-weight: 600;}
 .tabela td.eq {color: #9a9aa8 !important;}
 .tabela td.zebra {color: #d62839 !important; font-weight: 700;}
 .tabela tbody tr.meu td {background: #fff1b8 !important;}
+
+.legenda-zonas {display: flex; flex-wrap: wrap; gap: 16px; margin-top: 8px; padding-left: 4px;
+    font-size: 0.80rem; color: #4a4a68;}
+.legenda-zonas span {display: inline-flex; align-items: center; gap: 6px;}
+.legenda-zonas i {display: inline-block; width: 12px; height: 12px; border-radius: 3px;}
+
+.bolinha-sm {display: inline-block; width: 20px; height: 20px; line-height: 20px; border-radius: 50%;
+    text-align: center; color: #ffffff; font-size: 0.70rem; font-weight: 700; margin-right: 3px;}
+.bolinha-sm.V {background: #2e9e5b;} .bolinha-sm.E {background: #8a8f98;} .bolinha-sm.D {background: #d64545;}
+
+/* barras de probabilidade */
+.barra-wrap {position: relative; background: #eef0f6; border-radius: 6px; min-width: 66px;
+    height: 22px; overflow: hidden; display: inline-block; vertical-align: middle;}
+.barra-fill {position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px; opacity: 0.85;}
+.barra-txt {position: relative; z-index: 1; font-size: 0.82rem; font-weight: 600; color: #16165a; line-height: 22px;}
 
 /* cartao do "Meu time" */
 .cartao {background: #ffffff; color: #3c3c5c; border-radius: 14px; padding: 18px 22px; margin: 6px 0 16px 0;}
@@ -119,11 +142,9 @@ ESTILO = """
     margin: 6px 8px 0 0; color: #16165a; background: #eef0f6;}
 .cartao .pilula.vit {background: #d9f5e8;} .cartao .pilula.der {background: #fde0e4;}
 
-/* animacao suave: tabelas e cartao aparecem quando o conteudo muda (troca de rodada) */
 @keyframes surgir {from {opacity: 0; transform: translateY(8px);} to {opacity: 1; transform: translateY(0);}}
 .tabela, .cartao {animation: surgir 0.45s ease-out;}
 
-/* animacao do inicio do campeonato: faixa amarela que entra, balanca o icone e some sozinha */
 @keyframes apito {
     0% {opacity: 0; transform: translateY(-18px) scale(0.96); max-height: 90px;}
     12% {opacity: 1; transform: translateY(0) scale(1.03);}
@@ -161,7 +182,6 @@ def css_fundo():
         return ("<style>.stApp {background-color: #2f8f46; "
                 f"background-image: url('data:image/jpeg;base64,{img}'); "
                 "background-repeat: repeat; background-attachment: fixed;}</style>")
-    # sem a imagem, usa listras verdes simples
     return ("<style>.stApp {background: repeating-linear-gradient(90deg, #2f8f46 0px, #2f8f46 90px, "
             "#37a050 90px, #37a050 180px);}</style>")
 
@@ -176,16 +196,36 @@ def imagem_lateral():
 
 @st.cache_resource
 def carregar():
-    modelo = joblib.load("modelo.joblib")
-    jogos = pd.read_csv("jogos.csv")
+    setattr(__main__, "ModeloEnsemble", ModeloEnsemble)
+    modelo = joblib.load(PASTA / "modelo.joblib")
+    jogos = pd.read_csv(PASTA / "jogos.csv", parse_dates=["data"])
     estado = criar_estado_inicial(jogos, TIMES_20)
-    pool = criar_pool_gols(jogos)
-    return modelo, estado, pool
+    return modelo, estado
+
+
+@st.cache_data(show_spinner=False)
+def calcular_probabilidades(n_sim=200, seed=0):
+    modelo, estado = carregar()
+    posicoes, pontos = simular_varios(n_sim, modelo, estado, seed=seed)
+    out = pd.DataFrame({
+        "Time": list(estado.keys()),
+        "Elo": [estado[t]["elo"] for t in estado.keys()],
+        "Pts médios": [pontos[t].mean() for t in estado.keys()],
+        "Pts (5%–95%)": [f"{pontos[t].quantile(0.05):.0f}–{pontos[t].quantile(0.95):.0f}" for t in estado.keys()],
+        "Pos média": [posicoes[t].mean() for t in estado.keys()],
+        "Título %": [(posicoes[t] == 1).mean() * 100 for t in estado.keys()],
+        "G4 %": [(posicoes[t] <= 4).mean() * 100 for t in estado.keys()],
+        "G6 %": [(posicoes[t] <= 6).mean() * 100 for t in estado.keys()],
+        "Sul-Am. %": [((posicoes[t] >= 7) & (posicoes[t] <= 12)).mean() * 100 for t in estado.keys()],
+        "Z4 %": [(posicoes[t] >= 17).mean() * 100 for t in estado.keys()],
+    }).sort_values("Pts médios", ascending=False).reset_index(drop=True)
+    out.insert(0, "Pos", range(1, len(out) + 1))
+    return out
 
 
 def novo_campeonato(seed):
-    modelo, estado, pool = carregar()
-    return Campeonato(modelo, estado, pool, COLUNAS, seed=seed)
+    modelo, estado = carregar()
+    return Campeonato(modelo, estado, seed=seed)
 
 
 def aviso(texto, tipo="info"):
@@ -193,16 +233,15 @@ def aviso(texto, tipo="info"):
 
 
 def tabela_pontos(camp):
-    # times x rodadas, com os pontos acumulados depois de cada rodada
     return pd.DataFrame({i + 1: t.set_index('time')['pontos']
                          for i, t in enumerate(camp.historico_classificacao)})
 
 
 def desenhar_linhas(tabela, times, total_rodadas, ylabel, posicao=False):
     fig, ax = plt.subplots(figsize=(11, 5.6))
-    poucos = len(times) <= 3          # poucas linhas -> bolinha em todas as rodadas
+    poucos = len(times) <= 3
     ultimo = {t: tabela.loc[t].iloc[-1] for t in times}
-    ordem = sorted(times, key=lambda t: ultimo[t], reverse=not posicao)   # legenda na ordem da tabela
+    ordem = sorted(times, key=lambda t: ultimo[t], reverse=not posicao)
 
     handles, nomes = [], []
     for time in ordem:
@@ -232,7 +271,6 @@ def desenhar_linhas(tabela, times, total_rodadas, ylabel, posicao=False):
         else:
             nomes.append(f"{time}  ({int(ultimo[time])} pts)")
 
-    # eixos e grade mais limpos
     ax.set_xlim(0.5, total_rodadas + 0.5)
     ax.set_xticks(range(1, total_rodadas + 1, 1 if total_rodadas <= 20 else 2))
     ax.set_xlabel("Rodada", fontsize=10, color="#444444")
@@ -246,10 +284,10 @@ def desenhar_linhas(tabela, times, total_rodadas, ylabel, posicao=False):
     ax.set_axisbelow(True)
 
     if posicao:
-        ax.set_ylim(20.5, 0.5)                                # 1o lugar em cima
+        ax.set_ylim(20.5, 0.5)
         ax.set_yticks(range(1, 21))
-        ax.axhspan(0.5, 4.5, color="#2e7d32", alpha=0.09)     # G4
-        ax.axhspan(16.5, 20.5, color="#c62828", alpha=0.09)   # rebaixamento
+        ax.axhspan(0.5, 4.5, color="#2e7d32", alpha=0.09)
+        ax.axhspan(16.5, 20.5, color="#c62828", alpha=0.09)
         ax.text(total_rodadas - 0.3, 2.5, "G4", ha="right", va="center", fontsize=9, color="#2e7d32")
         ax.text(total_rodadas - 0.3, 18.5, "Rebaixamento", ha="right", va="center", fontsize=9, color="#c62828")
     else:
@@ -278,7 +316,6 @@ def seta(v):
 
 
 def tabela_jogos(rodada_df):
-    # tabela dos jogos de UMA rodada, com nomes que qualquer pessoa entende
     return pd.DataFrame({
         "Jogo": range(1, len(rodada_df) + 1),
         "Mandante": rodada_df["mandante"].to_numpy(),
@@ -290,23 +327,6 @@ def tabela_jogos(rodada_df):
                                           zip(rodada_df["gols_mandante"], rodada_df["gols_visitante"])],
         "Favorito": rodada_df["favorito"].to_numpy(),
         "Zebra?": ["Sim" if z else "" for z in rodada_df["zebra"]],
-    })
-
-
-def tabela_classificacao(df):
-    return pd.DataFrame({
-        "Posição": df["posicao"].to_numpy(),
-        "Time": df["time"].to_numpy(),
-        "Pontos": df["pontos"].to_numpy(),
-        "Jogos": df["jogos"].to_numpy(),
-        "Vitórias": df["vitorias"].to_numpy(),
-        "Empates": df["empates"].to_numpy(),
-        "Derrotas": df["derrotas"].to_numpy(),
-        "Gols a favor": df["gols_pro"].to_numpy(),
-        "Gols contra": df["gols_contra"].to_numpy(),
-        "Saldo de gols": df["saldo"].to_numpy(),
-        "Pontos esperados": df["pontos_esperados"].round(1).to_numpy(),
-        "Variação": df["variacao"].map(seta).to_numpy(),
     })
 
 
@@ -331,7 +351,6 @@ def celula(coluna, valor):
 
 
 def html_tabela(df, destaque=None):
-    # desenha a tabela em HTML (branca, linhas alternadas); destaque = time a pintar de amarelo
     cabecalho = "".join(f"<th>{escape(str(c))}</th>" for c in df.columns)
     linhas = []
     for _, linha in df.iterrows():
@@ -342,20 +361,99 @@ def html_tabela(df, destaque=None):
             f'<tbody>{"".join(linhas)}</tbody></table></div>')
 
 
+def cor_zona(posicao):
+    return next((c for ini, fim, c, _ in ZONAS if ini <= posicao <= fim), "transparent")
+
+
+def html_classificacao_avancada(camp, ver, destaque=None):
+    tab = camp.historico_classificacao[ver - 1]
+    colunas = ["#", "Time", "Pts", "J", "V", "E", "D", "GP", "GC", "SG", "Aprov.", "Pts esp.", "Var.", "Últimos 5"]
+    cabecalho = "".join(f"<th>{c}</th>" for c in colunas)
+
+    linhas = []
+    for r in tab.itertuples():
+        marcada = destaque is not None and r.time == destaque
+        aprov = 100 * r.pontos / (3 * r.jogos) if r.jogos else 0
+        var_txt = seta(r.variacao)
+        var_cls = "up" if r.variacao > 0 else ("down" if r.variacao < 0 else "eq")
+        forma = forma_recente(camp, r.time, ver)
+        bolinhas = "".join(f'<span class="bolinha-sm {x}">{x}</span>' for x in forma)
+        borda = f"border-left: 5px solid {cor_zona(r.posicao)} !important;"
+
+        linhas.append(
+            f'<tr class="{"meu" if marcada else ""}">'
+            f'<td style="{borda}"><b>{r.posicao}</b></td>'
+            f'<td class="nome">{escape(str(r.time))}</td>'
+            f'<td class="pts">{r.pontos}</td>'
+            f'<td>{r.jogos}</td>'
+            f'<td>{r.vitorias}</td>'
+            f'<td>{r.empates}</td>'
+            f'<td>{r.derrotas}</td>'
+            f'<td>{r.gols_pro}</td>'
+            f'<td>{r.gols_contra}</td>'
+            f'<td>{r.saldo:+d}</td>'
+            f'<td>{aprov:.0f}%</td>'
+            f'<td>{r.pontos_esperados:.1f}</td>'
+            f'<td class="{var_cls}">{var_txt}</td>'
+            f'<td>{bolinhas}</td>'
+            f'</tr>'
+        )
+
+    legenda = "".join(f'<span><i style="background:{cor}"></i>{nome}</span>' for _, _, cor, nome in ZONAS)
+    return (
+        f'<div class="tabela"><table><thead><tr>{cabecalho}</tr></thead>'
+        f'<tbody>{"".join(linhas)}</tbody></table>'
+        f'<div class="legenda-zonas">{legenda}</div></div>'
+    )
+
+
+def html_barra(pct, cor):
+    largura = max(0.0, min(100.0, float(pct)))
+    return (
+        f'<div class="barra-wrap">'
+        f'<div class="barra-fill" style="width:{largura:.1f}%;background:{cor};"></div>'
+        f'<span class="barra-txt">{pct:.0f}%</span>'
+        f'</div>'
+    )
+
+
+def html_tabela_probabilidades(df, destaque=None):
+    colunas = ["Pos", "Time", "Elo", "Pts médios", "Pts (5%–95%)", "Pos média", "Título %", "G4 %", "G6 %", "Sul-Am. %", "Z4 %"]
+    cabecalho = "".join(f"<th>{c}</th>" for c in colunas)
+    linhas = []
+    for r in df.itertuples():
+        marcada = destaque is not None and r.Time == destaque
+        linhas.append(
+            f'<tr class="{"meu" if marcada else ""}">'
+            f'<td><b>{r.Pos}</b></td>'
+            f'<td class="nome">{escape(str(r.Time))}</td>'
+            f'<td>{r.Elo:.0f}</td>'
+            f'<td class="pts">{r._4:.1f}</td>'
+            f'<td>{escape(str(r._5))}</td>'
+            f'<td>{r._6:.1f}</td>'
+            f'<td>{html_barra(r._7, "#2e9e5b")}</td>'
+            f'<td>{html_barra(r._8, "#8fd19e")}</td>'
+            f'<td>{html_barra(r._9, "#8fd19e")}</td>'
+            f'<td>{html_barra(r._10, "#90caf9")}</td>'
+            f'<td>{html_barra(r._11, "#e57373")}</td>'
+            f'</tr>'
+        )
+    return (
+        f'<div class="tabela"><table><thead><tr>{cabecalho}</tr></thead>'
+        f'<tbody>{"".join(linhas)}</tbody></table></div>'
+    )
+
+
 def chances_proxima_rodada(camp):
-    # chances do modelo para os jogos da PROXIMA rodada (nao muda nada no campeonato)
     if camp.rodada_atual >= len(camp.calendario):
         return None
     confrontos = camp.calendario[camp.rodada_atual]
-    X = pd.DataFrame([camp._linha_variaveis(m, v) for m, v in confrontos], columns=camp.colunas)
-    probs = camp.modelo.predict_proba(X)
-    probs = probs[:, np.argsort(camp.modelo.classes_)]
-    probs = probs / probs.sum(axis=1, keepdims=True)
+    X = derivar_diferencas(pd.DataFrame([camp._linha_bruta(m, v) for m, v in confrontos]))
+    probs, _, _ = camp.modelo.prever(X)
     return list(zip(confrontos, probs))
 
 
 def forma_recente(camp, time, ate):
-    # ultimos 5 resultados do time NESTE campeonato, ate a rodada "ate"
     if ate < 1:
         return []
     jogos = pd.concat(camp.resultados[:ate], ignore_index=True)
@@ -408,7 +506,6 @@ def cartao_meu_time(camp, time, ver):
 
 
 def jogar_rodada(camp, numero):
-    # joga a proxima rodada e, se o usuario fez palpites, compara com o modelo
     previsoes = chances_proxima_rodada(camp)
     rodada = camp.rodada_atual
     escolhas = [st.session_state.get(f"palpite_{numero}_{rodada}_{i}") for i in range(len(previsoes))]
@@ -419,7 +516,7 @@ def jogar_rodada(camp, numero):
         if esc is None:
             continue
         real = int(df.iloc[i]["resultado"])
-        aposta = 0 if p[0] >= p[2] else 2          # o modelo sempre aposta no favorito
+        aposta = 0 if p[0] >= p[2] else 2
         voce += int(esc == real)
         modelo += int(aposta == real)
         detalhe.append({"Jogo": i + 1, "Mandante": m, "Visitante": v,
@@ -432,7 +529,6 @@ def jogar_rodada(camp, numero):
         st.session_state.palpites.setdefault(numero, []).append(
             {"rodada": rodada + 1, "feitos": len(detalhe), "voce": voce, "modelo": modelo, "detalhe": detalhe})
 
-    # avisos para a proxima vez que a tela for desenhada
     if rodada == 0:
         st.session_state.evento = ("inicio", numero)
     else:
@@ -446,7 +542,6 @@ def definir_times(chave, times):
 
 
 def escolher_times(chave, camp, ver, meu_time):
-    # interface para escolher quais times aparecem no grafico (comeca com poucos times)
     campo = f"sel_{chave}"
     if campo not in st.session_state:
         st.session_state[campo] = [meu_time] if meu_time else [t for t in ("Flamengo", "Palmeiras") if t in TIMES_20]
@@ -462,7 +557,7 @@ def escolher_times(chave, camp, ver, meu_time):
 
 
 def iniciar_campeonato(numero):
-    st.session_state.campeonatos[numero] = novo_campeonato(numero)   # o numero e a "semente"
+    st.session_state.campeonatos[numero] = novo_campeonato(numero)
     st.session_state.numero = numero
 
 
@@ -504,7 +599,6 @@ terminou = camp.rodada_atual >= total
 
 st.subheader(f"Campeonato {numero} · Rodada {camp.rodada_atual} de {total}")
 
-# animacoes: cada uma aparece uma vez, logo depois da acao que a provocou
 evento = st.session_state.get("evento")
 if evento and evento[1] == numero:
     if evento[0] == "inicio":
@@ -516,7 +610,7 @@ if evento and evento[1] == numero:
         st.toast(f"Rodada {evento[2]} concluída · {zebras} zebra{'s' if zebras != 1 else ''}", icon="⚽")
 st.session_state.evento = None
 if st.session_state.get("festa"):
-    st.balloons()                       # so quando acerta os 10 palpites
+    st.balloons()
     st.session_state.festa = False
 
 if terminou:
@@ -532,8 +626,6 @@ else:
         camp.rodar_tudo()
         st.rerun()
 
-# voltar no tempo: escolher qual rodada ver (a chave muda a cada rodada, entao o controle
-# sempre volta para a rodada mais recente quando o campeonato avanca)
 ver = camp.rodada_atual
 if camp.rodada_atual >= 2:
     ver = st.slider("Rodada que você quer ver (arraste para voltar no tempo)",
@@ -542,28 +634,28 @@ if camp.rodada_atual >= 2:
     if ver < camp.rodada_atual:
         aviso(f"Você está vendo a rodada {ver}. O campeonato está na rodada {camp.rodada_atual}.", "info")
 
-aba1, aba2, aba3, aba4, aba5 = st.tabs(
-    ["Classificação", "Posição por rodada", "Pontos acumulados", "Meu time", "Palpites"])
+aba1, aba2, aba3, aba4, aba5, aba6 = st.tabs(
+    ["Classificação", "Posição por rodada", "Pontos acumulados", "Meu time", "Palpites", "Chances de título"])
 
 with aba1:
     if camp.resultados:
         st.markdown(f"### Jogos da rodada {ver}")
-        st.caption("As colunas **Mandante vence**, **Empate vence** e **Visitante vence** mostram a chance para "
+        st.caption("As colunas **Mandante vence**, **Empate** e **Visitante vence** mostram a chance para "
                    "cada um, calculada pelo modelo antes do jogo acontecer. O **favorito** é o time que "
                    "apontam como o vencedor mais provável e **zebra** é quando o favorito perde, "
                    "inesperadamente, a partida.")
         st.markdown(html_tabela(tabela_jogos(camp.resultados[ver - 1]), meu_time), unsafe_allow_html=True)
 
         st.markdown("### Classificação")
-        st.markdown(html_tabela(tabela_classificacao(camp.historico_classificacao[ver - 1]), meu_time),
-                    unsafe_allow_html=True)
+        st.markdown(html_classificacao_avancada(camp, ver, meu_time), unsafe_allow_html=True)
         with st.expander("Como ler a classificação"):
             st.markdown(
-                "- **Pontos esperados:** quantos pontos o time deveria ter, segundo as chances que o modelo "
+                "- **Pts esp. (Pontos esperados):** quantos pontos o time deveria ter, segundo as chances que o modelo "
                 "dá para cada jogo. A vitória vale 3 e o empate 1. Se o time conseguiu mais pontos do que o "
                 "esperado, teve sorte, mas se acumulou menos, teve azar.\n"
-                "- **Variação:** quantas posições o time subiu (▲) ou caiu (▼) em relação à rodada anterior. "
-                "O traço (–) representa a manutenção do time na mesma posição da rodada de antes."
+                "- **Var. (Variação):** quantas posições o time subiu (▲) ou caiu (▼) em relação à rodada anterior.\n"
+                "- **Aprov.:** aproveitamento percentual dos pontos disputados.\n"
+                "- **Últimos 5:** sequência dos 5 jogos mais recentes (Vitória, Empate ou Derrota)."
             )
     else:
         aviso("Clique em 'Começar campeonato' para jogar a primeira rodada.", "info")
@@ -643,3 +735,12 @@ with aba5:
                                     "Seus acertos": h["voce"], "Acertos do modelo": h["modelo"]}
                                    for h in reversed(historico)])
             st.markdown(html_tabela(resumo), unsafe_allow_html=True)
+
+with aba6:
+    st.markdown("### Chances de título e classificação (Monte Carlo)")
+    st.caption("Simula o campeonato inteiro centenas de vezes a partir do estado inicial para estimar "
+               "as probabilidades de título, G4, G6, Sul-Americana e rebaixamento (Z4).")
+    n_sim = st.select_slider("Número de campeonatos simulados", options=[50, 100, 200, 300], value=100)
+    with st.spinner(f"Simulando {n_sim} campeonatos..."):
+        df_prob = calcular_probabilidades(n_sim=n_sim, seed=0)
+    st.markdown(html_tabela_probabilidades(df_prob, meu_time), unsafe_allow_html=True)
